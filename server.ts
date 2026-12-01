@@ -454,6 +454,7 @@ app.get('/api/status', (req, res) => {
         : undefined;
     const mem = process.memoryUsage();
     res.json({
+        version: '3.6.0',
         state: isReady ? 'online' : 'offline',
         tag: isReady ? (client.user?.tag || botStatus.tag) : botStatus.tag,
         guilds: isReady ? client.guilds.cache.size : botStatus.guilds,
@@ -477,7 +478,7 @@ app.get('/api/admin/system/version', async (req, res) => {
     const user = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(decoded.id) as any;
     if (!user || user.is_admin !== 1) return res.status(403).json({ success: false });
 
-    const currentVersion = "3.5.0-stable";
+    const currentVersion = "3.6.0-stable";
     let latestVersion = currentVersion;
     try {
         const ghRes = await fetch('https://api.github.com/repos/bbbbbbbbbc/Snajperrr/releases/latest', {
@@ -633,7 +634,7 @@ async function notifyAdmins(level: string, source: string, message: string, deta
                 { name: 'Time', value: new Date().toLocaleString(), inline: true },
                 { name: 'Message', value: message.substring(0, 1024) }
             ],
-            footer: { text: 'Snajperrr Monitoring System v2.8.5 | Ultra Stable 3GB' },
+            footer: { text: 'Snajperrr Monitoring System v3.6.0 | Ultra Stable 3GB' },
             timestamp: new Date().toISOString()
         };
 
@@ -2655,8 +2656,28 @@ export const ErrorOverlay = class {};
     app.use(v.middlewares);
   } else {
     const d = path.join(process.cwd(), 'dist');
-    app.use(express.static(d));
-    app.get('*', (req, res) => res.sendFile(path.join(d, 'index.html')));
+    app.use(
+      express.static(d, {
+        index: false,
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+    // Express 5 compatible SPA catch-all (avoids path-to-regexp v8 crash on bare '*')
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) return next();
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+      res.sendFile(path.join(d, 'index.html'));
+    });
   }
 
   server = app.listen(PORT, "0.0.0.0", () => console.log(`Run on ${PORT}`));

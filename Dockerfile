@@ -2,11 +2,11 @@ FROM node:22-slim AS build
 
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi
 
 COPY . .
-RUN npm run build
+RUN npm run build && test -f dist/index.html && test -f dist/server.cjs
 
 FROM node:22-slim
 
@@ -17,12 +17,12 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -n 1
 
-COPY package.json package-lock.json ./
-RUN npm ci --ignore-scripts --omit=dev
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts --omit=dev; else npm install --ignore-scripts --omit=dev --no-audit --no-fund; fi
 
 COPY --from=build /app/dist ./dist
 
-EXPOSE 8080
+EXPOSE 3000 8080
 ENV NODE_ENV=production
 ENV PORT=8080
 ENV FFMPEG_PATH=/usr/bin/ffmpeg

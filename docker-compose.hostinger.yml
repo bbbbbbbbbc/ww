@@ -1,0 +1,17 @@
+services:
+  snajperbot:
+    container_name: snajperbot
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - FFMPEG_PATH=/usr/bin/ffmpeg
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data:/app/data

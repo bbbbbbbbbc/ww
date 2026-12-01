@@ -1,7 +1,18 @@
 import { ChangelogEntry } from "./types";
 
-export const CHANGELOG_VERSION = '3.5.0';
+export const CHANGELOG_VERSION = '3.6.0';
 export const CHANGELOG: ChangelogEntry[] = [
+  {
+    version: '3.6.0',
+    date: '2026-12-01',
+    title: 'Skarbiec Kluczy SHA-256, Naprawa FFmpeg & Wdrożenie Hostinger/Docker',
+    features: [
+      { type: 'new', text: 'Skarbiec Kluczy API & Sekretów (AES-256-GCM + SHA-256) – Wdrażanie wszystkich kluczy Discord, Spotify, YouTube, AI, Stripe, SMTP oraz własnych zmiennych z szyfrowaniem i weryfikacją integralności SHA-256 / HMAC w Panelu Właściciela.' },
+      { type: 'new', text: 'Panel Właściciela (Ochrona Dostępu) – Usunięto logowanie demo, a Pluginy Audio oraz Pobierz Kod (.ZIP) zostały przeniesione wyłącznie do Panelu Właściciela z pełną weryfikacją po stronie serwera.' },
+      { type: 'fix', text: 'Naprawa błędu FFmpeg w produkcji – Dodano @ffmpeg-installer/ffmpeg oraz automatyczny resolver ścieżki FFmpeg przed startem discord-player (działa nawet przy --ignore-scripts i minimalnych obrazach Docker).' },
+      { type: 'fix', text: 'Naprawa startu produkcji na Hostinger / Docker (Express 5 + Caddy) – Naprawiono krytyczny błąd trasy wildcard w Express 5, dodano nagłówki anty-cache dla index.html oraz poprawiono Dockerfile do budowania bez package-lock.json.' },
+    ],
+  },
   {
     version: '3.5.0',
     date: '2026-12-01',
