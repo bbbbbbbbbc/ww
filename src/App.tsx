@@ -22,6 +22,7 @@ import {
   DEFAULT_PREMIUM_SETTINGS 
 } from './types';
 import { CHANGELOG_VERSION } from './constants';
+import { safeJson } from './lib/utils';
 
 // Components
 import { Sidebar } from './components/Sidebar';
@@ -94,32 +95,32 @@ export default function App() {
   const fetchAdminUsers = async () => {
     try {
       const res = await fetch('/api/admin/users');
-      const data = await res.json();
-      if (data.success) setAdminUsers(data.users);
+      const data = await safeJson(res);
+      if (data?.success) setAdminUsers(data.users);
     } catch {}
   };
 
   const fetchAdminVouchers = async () => {
     try {
       const res = await fetch('/api/admin/vouchers');
-      const data = await res.json();
-      if (data.success) setVouchers(data.vouchers);
+      const data = await safeJson(res);
+      if (data?.success) setVouchers(data.vouchers);
     } catch {}
   };
 
   const fetchAdminLogs = async () => {
     try {
       const res = await fetch('/api/admin/logs');
-      const data = await res.json();
-      if (data.success) setSystemLogs(data.logs);
+      const data = await safeJson(res);
+      if (data?.success) setSystemLogs(data.logs);
     } catch {}
   };
 
   const fetchAdminBugs = async () => {
     try {
       const res = await fetch('/api/admin/bugs');
-      const data = await res.json();
-      if (data.success) setBugReports(data.bugs);
+      const data = await safeJson(res);
+      if (data?.success) setBugReports(data.bugs);
     } catch {}
   };
 
@@ -127,8 +128,8 @@ export default function App() {
   const fetchSystemStats = async () => {
     try {
       const res = await fetch('/api/admin/system/stats');
-      const data = await res.json();
-      if (data.success) setSystemStats(data.stats);
+      const data = await safeJson(res);
+      if (data?.success) setSystemStats(data.stats);
     } catch {}
   };
 
@@ -136,16 +137,16 @@ export default function App() {
     setCheckingVersion(true);
     try {
       const res = await fetch('/api/admin/system/version');
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         setVersionInfo({
           current: data.current,
           latest: data.latest,
           needsUpdate: data.needsUpdate
         });
       }
-    } catch (err) {
-      console.error('Fetch version error:', err);
+    } catch {
+      // Ignore transient fetch errors
     } finally {
       setCheckingVersion(false);
     }
@@ -154,8 +155,8 @@ export default function App() {
   const fetchDiagData = async () => {
     try {
       const res = await fetch('/api/admin/system/diag');
-      const data = await res.json();
-      if (data.success) setDiagData(data.diag);
+      const data = await safeJson(res);
+      if (data?.success) setDiagData(data.diag);
     } catch {}
   };
 
@@ -173,8 +174,8 @@ export default function App() {
   const fetchUserData = async () => {
     try {
       const res = await fetch('/api/me');
-      const data = await res.json();
-      if (data.loggedIn) {
+      const data = await safeJson(res);
+      if (data?.loggedIn) {
         setUser(data.user);
         if (data.user.premium_settings && typeof data.user.premium_settings === 'object') {
           setPremiumSettings(prev => ({ ...prev, ...data.user.premium_settings }));
@@ -182,8 +183,8 @@ export default function App() {
       } else {
         setUser(null);
       }
-    } catch(err) {
-      console.error(err);
+    } catch {
+      setUser(null);
     } finally {
       setIsLoadingUser(false);
     }
@@ -215,10 +216,11 @@ export default function App() {
   const handleLogin = async () => {
     try {
       const res = await fetch(`/api/auth/url`);
-      const { url } = await res.json();
-      const authWindow = window.open(url, 'oauth_popup', 'width=600,height=700');
+      const data = await safeJson<{ url?: string; error?: string }>(res);
+      if (!data?.url) return;
+      const authWindow = window.open(data.url, 'oauth_popup', 'width=600,height=700');
       if (!authWindow) alert('Please allow popups');
-    } catch (err) { console.error(err); }
+    } catch {}
   };
 
   const handleLogout = async () => {
@@ -229,20 +231,22 @@ export default function App() {
   const handleSpotifyLogin = async () => {
     try {
       const res = await fetch('/api/auth/spotify/login');
-      const { url, error } = await res.json();
-      if (error) return alert(error);
-      const authWindow = window.open(url, 'spotify_popup', 'width=600,height=700');
+      const data = await safeJson<{ url?: string; error?: string }>(res);
+      if (!data) return;
+      if (data.error) return alert(data.error);
+      if (!data.url) return;
+      const authWindow = window.open(data.url, 'spotify_popup', 'width=600,height=700');
       if (!authWindow) alert('Please allow popups');
-    } catch (err) { console.error(err); }
+    } catch {}
   };
 
   const handleSpotifyUnlink = async () => {
     if (!confirm('Czy na pewno chcesz odłączyć konto Spotify?')) return;
     try {
       const res = await fetch('/api/user/spotify/unlink', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) fetchUserData();
-    } catch (err) { console.error(err); }
+      const data = await safeJson(res);
+      if (data?.success) fetchUserData();
+    } catch {}
   };
 
   const handleUpdateQuality = async (quality: string) => {
@@ -252,10 +256,10 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ audioQuality: quality })
       });
-      const data = await res.json();
-      if (data.success) setUser((prev: any) => ({ ...prev, audio_quality: quality }));
-      else alert(data.error || 'Błąd');
-    } catch (err) { alert('Błąd sieciowy'); }
+      const data = await safeJson(res);
+      if (data?.success) setUser((prev: any) => ({ ...prev, audio_quality: quality }));
+      else alert(data?.error || 'Błąd');
+    } catch { alert('Błąd sieciowy'); }
   };
 
   const handleUpdatePremiumSetting = async <K extends keyof PremiumSettings>(key: K, value: PremiumSettings[K]) => {
@@ -283,17 +287,17 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (res.ok) {
+      const data = await safeJson(res);
+      if (res.ok && data) {
         setRedeemMessage({ text: data.message || 'Aktywowano!', type: 'success' });
         setVoucherInput('');
         fetchUserData();
-      } else if (data.error === 'requires_guild_id') {
+      } else if (data?.error === 'requires_guild_id') {
         const input = prompt("Podaj ID serwera (Guild ID):");
         if (input) handleRedeemVoucher(input.trim());
         else setRedeemMessage({ text: 'Wymagane ID serwera.', type: 'error' });
-      } else setRedeemMessage({ text: `Błąd: ${data.error}`, type: 'error' });
-    } catch (err) { setRedeemMessage({ text: 'Błąd serwera.', type: 'error' }); }
+      } else setRedeemMessage({ text: `Błąd: ${data?.error || 'Nie udało się zrealizować vouchera'}`, type: 'error' });
+    } catch { setRedeemMessage({ text: 'Błąd serwera.', type: 'error' }); }
   };
 
   const handleAdminUserPremium = async (userId: string, action: 'grant' | 'extend' | 'revoke') => {
@@ -308,7 +312,8 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action, durationStr })
       });
-      if ((await res.json()).success) fetchAdminUsers();
+      const data = await safeJson(res);
+      if (data?.success) fetchAdminUsers();
       else alert('Błąd');
     } catch { alert('Błąd serwera'); }
   };
@@ -320,10 +325,10 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ type: voucherType, durationStr: voucherDuration, maxUses: voucherMaxUses })
       });
-      const data = await res.json();
-      if (data.success) { setCreatedVoucher(data); fetchAdminVouchers(); }
-      else alert(data.error || 'Failed');
-    } catch(err) { console.error(err); }
+      const data = await safeJson(res);
+      if (data?.success) { setCreatedVoucher(data); fetchAdminVouchers(); }
+      else alert(data?.error || 'Failed');
+    } catch {}
   };
 
   const handleSearch = async (e: React.FormEvent) => {
@@ -332,9 +337,9 @@ export default function App() {
     setIsSearching(true);
     try {
       const res = await fetch(`/api/search?query=${encodeURIComponent(searchQuery)}`);
-      const data = await res.json();
-      setSearchResults(data.success ? data.tracks : []);
-    } catch(err) { setSearchResults([]); }
+      const data = await safeJson(res);
+      setSearchResults(data?.success ? data.tracks : []);
+    } catch { setSearchResults([]); }
     finally { setIsSearching(false); }
   };
 
@@ -354,13 +359,13 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         refreshPlayers();
       } else {
-        alert('Nie udało się dodać utworu: ' + (data.error || 'Błąd'));
+        alert('Nie udało się dodać utworu: ' + (data?.error || 'Błąd'));
       }
-    } catch(err) { alert('Błąd sieci podczas dodawania utworu.'); }
+    } catch { alert('Błąd sieci podczas dodawania utworu.'); }
   };
 
   const handleVolumeChange = async (guildId: string, newVolume: number) => {
@@ -423,7 +428,8 @@ export default function App() {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: bugTitle, description: bugDescription, priority: bugPriority })
       });
-      if ((await res.json()).success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         setShowBugModal(false); setBugTitle(''); setBugDescription(''); alert('Wysłano zgłoszenie!');
       }
     } catch {}
@@ -435,7 +441,8 @@ export default function App() {
     setIsRepairing(true);
     try {
       const res = await fetch('/api/admin/system/repair', { method: 'POST' });
-      if ((await res.json()).success) { alert('Naprawiono!'); fetchAdminLogs(); fetchSystemStats(); }
+      const data = await safeJson(res);
+      if (data?.success) { alert('Naprawiono!'); fetchAdminLogs(); fetchSystemStats(); }
       else alert('Błąd naprawy.');
     } catch {}
     finally { setIsRepairing(false); }
@@ -462,7 +469,7 @@ export default function App() {
       const txt = await res.text();
       throw new Error(`GenAI error: ${res.status} ${txt}`);
     }
-    const data = await res.json();
+    const data = await safeJson(res);
     return data?.text ?? data?.data ?? data;
   }
 
@@ -519,12 +526,18 @@ export default function App() {
   );
 
   const refreshPlayers = () => {
-    fetch('/api/players').then(res => res.json()).then(setPlayers).catch(() => {});
+    fetch('/api/players')
+      .then(res => safeJson<PlayerStatus[]>(res))
+      .then(data => { if (Array.isArray(data)) setPlayers(data); })
+      .catch(() => {});
   };
 
   useEffect(() => {
     const fetchData = () => {
-      fetch('/api/status').then(res => res.json()).then(setStatus).catch(() => {});
+      fetch('/api/status')
+        .then(res => safeJson<BotStatus>(res))
+        .then(data => { if (data) setStatus(data); })
+        .catch(() => {});
       refreshPlayers();
     };
     fetchData();
@@ -546,31 +559,37 @@ export default function App() {
     setIsUpdating(true);
     try {
       const res = await fetch('/api/admin/system/update', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) alert(data.message);
-    } finally { setIsUpdating(false); }
+      const data = await safeJson(res);
+      if (data?.success) alert(data.message);
+    } catch {} finally { setIsUpdating(false); }
   };
 
   const handleDeleteVoucher = async (code: string) => {
     if (!window.confirm(`Czy na pewno usunąć voucher ${code}?`)) return;
-    const res = await fetch(`/api/admin/vouchers/${code}`, { method: 'DELETE' });
-    if (res.ok) {
-       setVouchers(prev => prev.filter(v => v.code !== code));
-    }
+    try {
+      const res = await fetch(`/api/admin/vouchers/${code}`, { method: 'DELETE' });
+      if (res.ok) {
+         setVouchers(prev => prev.filter(v => v.code !== code));
+      }
+    } catch {}
   };
 
   const handleSendAnnouncement = async (title: string, message: string) => {
     if (!message) return;
-    const res = await fetch('/api/admin/broadcast', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, message })
-    });
-    const data = await res.json();
-    if (data.success) {
-       alert(`Wysłano do ${data.sentCount} serwerów.`);
-    } else {
-       alert('Błąd podczas wysyłania ogłoszenia.');
+    try {
+      const res = await fetch('/api/admin/broadcast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, message })
+      });
+      const data = await safeJson(res);
+      if (data?.success) {
+         alert(`Wysłano do ${data.sentCount} serwerów.`);
+      } else {
+         alert('Błąd podczas wysyłania ogłoszenia.');
+      }
+    } catch {
+      alert('Błąd podczas wysyłania ogłoszenia.');
     }
   };
 

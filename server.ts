@@ -2586,6 +2586,22 @@ async function start() {
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
 
+  // Guarantee /api/* routes always return JSON (never fall through to Vite/SPA HTML)
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ success: false, error: 'API endpoint not found' });
+  });
+
+  app.use((err: any, req: any, res: any, next: any) => {
+    if (req.path?.startsWith('/api')) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: err?.message || 'Internal server error',
+      });
+    }
+    next(err);
+  });
+
   if (process.env.NODE_ENV !== "production") {
     // Serve a clean zero-WebSocket @vite/client shim so CSS injection and import.meta.hot
     // work without triggering failing HMR WebSocket connections behind cloud proxies.

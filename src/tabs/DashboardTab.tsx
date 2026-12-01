@@ -13,7 +13,7 @@ import {
   SpotifyPlaylist,
   SpotifyPlaylistTrack
 } from '../types';
-import { cn } from '../lib/utils';
+import { cn, safeJson } from '../lib/utils';
 import { 
   DndContext, 
   closestCenter, 
@@ -309,8 +309,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   const handleShuffleQueue = async (guildId: string) => {
     try {
       const res = await fetch(`/api/players/${guildId}/shuffle`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         if (refreshPlayers) refreshPlayers();
         setNotification({ message: 'Kolejka została pomyślnie przetasowana!', type: 'success' });
       }
@@ -326,15 +326,14 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         url += `&user=${encodeURIComponent(customUser.trim())}`;
       }
       const res = await fetch(url);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.playlists)) {
+      const data = await safeJson(res);
+      if (data?.success && Array.isArray(data.playlists)) {
         setPlaylists(data.playlists);
         if (data.linked !== undefined) setIsSpotifyLinked(data.linked);
       } else {
         setPlaylists([]);
       }
-    } catch (err) {
-      console.error('Error fetching playlists:', err);
+    } catch {
       setPlaylists([]);
     } finally {
       setIsLoadingPlaylists(false);
@@ -365,12 +364,12 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: query })
         });
-        const data = await res.json();
-        if (data.success && data.playlist) {
+        const data = await safeJson(res);
+        if (data?.success && data.playlist) {
           setPlaylists([data.playlist]);
           handleOpenPlaylist(data.playlist);
         } else {
-          setNotification({ message: data.error || 'Nie udało się wczytać playlisty z linku.', type: 'error' });
+          setNotification({ message: data?.error || 'Nie udało się wczytać playlisty z linku.', type: 'error' });
         }
       } catch {
         setNotification({ message: 'Błąd podczas wczytywania playlisty.', type: 'error' });
@@ -390,8 +389,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
     try {
       const res = await fetch(`/api/spotify/playlists/${playlist.id}`);
-      const data = await res.json();
-      if (data.success && data.playlist && Array.isArray(data.playlist.tracks)) {
+      const data = await safeJson(res);
+      if (data?.success && data.playlist && Array.isArray(data.playlist.tracks)) {
         setPlaylistTracks(data.playlist.tracks);
       } else if (playlist.tracks && playlist.tracks.length > 0) {
         setPlaylistTracks(playlist.tracks);
@@ -419,15 +418,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tracks: [track] })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         setNotification({ 
           message: `Dodano do kolejki: "${track.title}" - ${track.author}`, 
           type: 'success' 
         });
         if (refreshPlayers) refreshPlayers();
       } else {
-        setNotification({ message: data.error || 'Błąd dodawania utworu.', type: 'error' });
+        setNotification({ message: data?.error || 'Błąd dodawania utworu.', type: 'error' });
       }
     } catch {
       setNotification({ message: 'Błąd sieci podczas dodawania utworu.', type: 'error' });
@@ -443,8 +442,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     if (!tracks || tracks.length === 0) {
       try {
         const res = await fetch(`/api/spotify/playlists/${playlist.id}`);
-        const data = await res.json();
-        if (data.success && data.playlist?.tracks) {
+        const data = await safeJson(res);
+        if (data?.success && data.playlist?.tracks) {
           tracks = data.playlist.tracks;
         }
       } catch {}
@@ -462,8 +461,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ tracks })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         const count = data.queuedCount || tracks.length;
         setNotification({ 
           message: `Pomyślnie dodano ${count} utworów z playlisty "${playlist.name}" do odtwarzacza!`, 
@@ -471,7 +470,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
         });
         if (refreshPlayers) refreshPlayers();
       } else {
-        setNotification({ message: data.error || 'Nie udało się dodać playlisty.', type: 'error' });
+        setNotification({ message: data?.error || 'Nie udało się dodać playlisty.', type: 'error' });
       }
     } catch {
       setNotification({ message: 'Błąd połączenia podczas importowania playlisty.', type: 'error' });

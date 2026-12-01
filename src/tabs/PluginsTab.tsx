@@ -20,6 +20,7 @@ import type {
   PluginCategory,
   PluginSuiteSummary,
 } from '../plugins/types';
+import { safeJson } from '../lib/utils';
 
 const CATEGORY_LABELS: Record<'all' | PluginCategory, string> = {
   all: 'Wszystkie',
@@ -64,8 +65,8 @@ export const PluginsTab: React.FC = () => {
   const loadPlugins = async () => {
     try {
       const res = await fetch('/api/plugins');
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         setPlugins(data.plugins || []);
         setSummary(data.summary || null);
         setError(null);
@@ -98,8 +99,8 @@ export const PluginsTab: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !plugin.enabled }),
       });
-      const data = await res.json();
-      if (data.success && data.plugin) {
+      const data = await safeJson(res);
+      if (data?.success && data.plugin) {
         setPlugins((prev) =>
           prev.map((p) => (p.id === plugin.id ? data.plugin : p))
         );
@@ -126,15 +127,15 @@ export const PluginsTab: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ priority: nextPriority }),
       });
-      const data = await res.json();
-      if (data.success && data.plugin) {
+      const data = await safeJson(res);
+      if (data?.success && data.plugin) {
         setPlugins((prev) =>
           prev
             .map((p) => (p.id === plugin.id ? data.plugin : p))
             .sort((a, b) => b.priority - a.priority)
         );
       }
-    } finally {
+    } catch {} finally {
       setBusyId(null);
     }
   };
@@ -143,8 +144,8 @@ export const PluginsTab: React.FC = () => {
     setBusyId(plugin.id);
     try {
       const res = await fetch(`/api/plugins/${plugin.id}/dsp`, { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         setPlugins((prev) =>
           prev.map((p) =>
             p.id === plugin.id ? { ...p, activeOnPlayer: data.active, enabled: true } : p
@@ -156,7 +157,7 @@ export const PluginsTab: React.FC = () => {
           `Filtr DSP „${plugin.name}” ${data.active ? 'aktywowany' : 'wyłączony'} na odtwarzaczu.`
         );
       }
-    } finally {
+    } catch {} finally {
       setBusyId(null);
     }
   };
@@ -171,8 +172,8 @@ export const PluginsTab: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(pluginId ? { pluginId } : {}),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         if (data.plugins) setPlugins(data.plugins);
         if (data.summary) setSummary(data.summary);
         showToast(
@@ -192,8 +193,8 @@ export const PluginsTab: React.FC = () => {
     setRecalibrating(true);
     try {
       const res = await fetch('/api/plugins/recalibrate', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         if (data.plugins) setPlugins(data.plugins);
         if (data.summary) setSummary(data.summary);
         showToast(
@@ -213,8 +214,8 @@ export const PluginsTab: React.FC = () => {
     setPatentVerifyNote('Weryfikacja pieczęci HMAC-SHA256...');
     try {
       const res = await fetch(`/api/plugins/${plugin.id}/patent`);
-      const data = await res.json();
-      if (data.success && data.verification) {
+      const data = await safeJson(res);
+      if (data?.success && data.verification) {
         setPatentVerifyNote(data.verification.reason);
       }
     } catch {
@@ -244,8 +245,8 @@ export const PluginsTab: React.FC = () => {
           claims,
         }),
       });
-      const data = await res.json();
-      if (data.success && data.plugin) {
+      const data = await safeJson(res);
+      if (data?.success && data.plugin) {
         setPlugins((prev) => [data.plugin, ...prev]);
         if (data.summary) setSummary(data.summary);
         setShowCreateModal(false);
@@ -260,7 +261,7 @@ export const PluginsTab: React.FC = () => {
           `Utworzono, zarejestrowano i opatentowano: ${data.plugin.name} (${data.plugin.patent.patentNumber}).`
         );
       } else {
-        showToast('error', data.error || 'Błąd tworzenia pluginu.');
+        showToast('error', data?.error || 'Błąd tworzenia pluginu.');
       }
     } catch {
       showToast('error', 'Nie udało się zapisać nowego pluginu.');

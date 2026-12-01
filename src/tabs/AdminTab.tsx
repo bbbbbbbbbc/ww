@@ -1,6 +1,6 @@
 import React from 'react';
 import { Settings, Plus, List, Trash2, Zap, AlertCircle, Info, Activity, Wand2, ShieldCheck, ArrowUpRight, Loader2, Play, Bot, RefreshCw, Terminal, Cpu, HardDrive, Users, Music, Bell, Sparkles, Key, Eye, EyeOff, Save, RotateCcw, Shuffle, Download, CheckCircle2, Lock, Copy, Check } from 'lucide-react';
-import { cn } from '../lib/utils';
+import { cn, safeJson } from '../lib/utils';
 import ReactMarkdown from 'react-markdown';
 import { CHANGELOG } from '../constants';
 import { PluginsTab } from './PluginsTab';
@@ -187,8 +187,8 @@ const ConfigPanel = () => {
     setLoading(true);
     try {
       const res = await fetch('/api/admin/config');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.items)) {
+      const data = await safeJson(res);
+      if (data?.success && Array.isArray(data.items)) {
         setItems(data.items);
         if (data.algorithm) setAlgorithm(data.algorithm);
         if (typeof data.vaultPersistent === 'boolean') setVaultPersistent(data.vaultPersistent);
@@ -213,14 +213,14 @@ const ConfigPanel = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, value: editValue.trim() }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         await fetchVault();
         setEditingKey(null);
         setEditValue('');
         showNotice('success', data.message || `Zaszyfrowano i zapisano ${key}.`);
       } else {
-        showNotice('error', data.error || 'Błąd szyfrowania i zapisu klucza.');
+        showNotice('error', data?.error || 'Błąd szyfrowania i zapisu klucza.');
       }
     } catch {
       showNotice('error', 'Błąd połączenia z serwerem podczas zapisu.');
@@ -249,8 +249,8 @@ const ConfigPanel = () => {
           sensitive: customSensitive,
         }),
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         await fetchVault();
         setCustomKey('');
         setCustomLabel('');
@@ -260,7 +260,7 @@ const ConfigPanel = () => {
         setShowCustomForm(false);
         showNotice('success', data.message || `Wdrożono własny zaszyfrowany klucz ${normalizedKey}.`);
       } else {
-        showNotice('error', data.error || 'Nie udało się zapisać własnego klucza.');
+        showNotice('error', data?.error || 'Nie udało się zapisać własnego klucza.');
       }
     } catch {
       showNotice('error', 'Błąd połączenia z serwerem.');
@@ -273,13 +273,13 @@ const ConfigPanel = () => {
     setDeletingKey(key);
     try {
       const res = await fetch(`/api/admin/config/${encodeURIComponent(key)}`, { method: 'DELETE' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         await fetchVault();
         setConfirmDeleteKey(null);
         showNotice('success', data.message || `Usunięto klucz ${key}.`);
       } else {
-        showNotice('error', data.error || 'Nie udało się usunąć klucza.');
+        showNotice('error', data?.error || 'Nie udało się usunąć klucza.');
       }
     } catch {
       showNotice('error', 'Błąd połączenia podczas usuwania klucza.');
@@ -292,8 +292,8 @@ const ConfigPanel = () => {
     setVerifyingVault(true);
     try {
       const res = await fetch('/api/admin/config/verify-vault', { method: 'POST' });
-      const data = await res.json();
-      if (data.success && data.report) {
+      const data = await safeJson(res);
+      if (data?.success && data.report) {
         setVerifyReport(data.report);
         if (data.report.failedKeys.length === 0) {
           showNotice('success', `Weryfikacja SHA-256 / HMAC zakończona pomyślnie (${data.report.verifiedCount}/${data.report.totalEncrypted} zaszyfrowanych wpisów).`);
@@ -301,7 +301,7 @@ const ConfigPanel = () => {
           showNotice('error', `Wykryto ${data.report.failedKeys.length} wpisów wymagających uwagi.`);
         }
       } else {
-        showNotice('error', data.error || 'Błąd weryfikacji skarbca.');
+        showNotice('error', data?.error || 'Błąd weryfikacji skarbca.');
       }
     } catch {
       showNotice('error', 'Błąd serwera podczas weryfikacji.');
@@ -315,9 +315,9 @@ const ConfigPanel = () => {
     setConfirmRestart(false);
     try {
       const res = await fetch('/api/admin/config/restart-bot', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) showNotice('success', data.message || 'Bot jest restartowany z nową konfiguracją.');
-      else showNotice('error', data.error || 'Błąd restartu bota.');
+      const data = await safeJson(res);
+      if (data?.success) showNotice('success', data.message || 'Bot jest restartowany z nową konfiguracją.');
+      else showNotice('error', data?.error || 'Błąd restartu bota.');
     } catch {
       showNotice('error', 'Błąd serwera podczas restartu.');
     } finally {
@@ -330,12 +330,12 @@ const ConfigPanel = () => {
     setConfirmRotateJwt(false);
     try {
       const res = await fetch('/api/admin/config/generate-secret', { method: 'POST' });
-      const data = await res.json();
-      if (data.success) {
+      const data = await safeJson(res);
+      if (data?.success) {
         await fetchVault();
         showNotice('success', data.message || 'Wygenerowano i zaszyfrowano nowy sekret JWT.');
       } else {
-        showNotice('error', data.error || 'Błąd generowania klucza JWT.');
+        showNotice('error', data?.error || 'Błąd generowania klucza JWT.');
       }
     } catch {
       showNotice('error', 'Błąd serwera podczas generowania klucza.');
@@ -774,10 +774,11 @@ export const AdminTab: React.FC<AdminTabProps> = ({
   React.useEffect(() => {
     if (adminTab === 'news') {
       fetch('/api/admin/broadcasts')
-        .then(res => res.json())
+        .then(res => safeJson(res))
         .then(data => {
-            if (data.success) setPastAnnouncements(data.broadcasts);
-        });
+            if (data?.success) setPastAnnouncements(data.broadcasts);
+        })
+        .catch(() => {});
     }
   }, [adminTab]);
 
