@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, Plus, List, Trash2, Zap, AlertCircle, Info, Activity, Wand2, ShieldCheck, ArrowUpRight, Loader2, Play, Bot, RefreshCw, Terminal, Cpu, HardDrive, Users, Music, Bell, Sparkles, Key, Eye, EyeOff, Save, RotateCcw, Shuffle, Download, CheckCircle2 } from 'lucide-react';
+import { Settings, Plus, List, Trash2, Zap, AlertCircle, Info, Activity, Wand2, ShieldCheck, ArrowUpRight, Loader2, Play, Bot, RefreshCw, Terminal, Cpu, HardDrive, Users, Music, Bell, Sparkles, Key, Eye, EyeOff, Save, RotateCcw, Shuffle, Download, CheckCircle2, Lock, Copy, Check } from 'lucide-react';
 import { cn } from '../lib/utils';
 import ReactMarkdown from 'react-markdown';
 import { CHANGELOG } from '../constants';
@@ -118,37 +118,91 @@ const DiagnosticView = ({ data, handleSystemRepair, isRepairing }: { data: any, 
   );
 };
 
-const CONFIG_FIELDS = [
-  { key: 'DISCORD_TOKEN', label: 'Discord Bot Token', description: 'Token bota Discord z Developer Portal', sensitive: true },
-  { key: 'DISCORD_CLIENT_ID', label: 'Discord Client ID', description: 'Client ID aplikacji Discord OAuth2', sensitive: false },
-  { key: 'DISCORD_CLIENT_SECRET', label: 'Discord Client Secret', description: 'Client Secret aplikacji Discord OAuth2', sensitive: true },
-  { key: 'SPOTIFY_CLIENT_ID', label: 'Spotify Client ID', description: 'Client ID z Spotify Developer Dashboard', sensitive: false },
-  { key: 'SPOTIFY_CLIENT_SECRET', label: 'Spotify Client Secret', description: 'Client Secret z Spotify Developer Dashboard', sensitive: true },
-  { key: 'GEMINI_API_KEY', label: 'Gemini API Key', description: 'Klucz API Google Gemini (AI)', sensitive: true },
-  { key: 'STRIPE_SECRET_KEY', label: 'Stripe Secret Key', description: 'Klucz tajny Stripe do obsługi płatności', sensitive: true },
-  { key: 'JWT_SECRET', label: 'JWT Secret', description: 'Sekret do podpisywania tokenów JWT (auth) — można wygenerować losowy', sensitive: true },
-  { key: 'YOUTUBE_COOKIES', label: 'YouTube Cookies', description: 'Cookies YouTube dla lepszej ekstrakcji audio', sensitive: true },
-  { key: 'APP_URL', label: 'App URL', description: 'Publiczny URL panelu (np. https://your-app.run.app)', sensitive: false },
-  { key: 'ADMIN_EMAIL', label: 'Admin E-mail', description: 'Adres e-mail konta z uprawnieniami admina w interfejsie webowym', sensitive: false },
+interface VaultSecretItem {
+  key: string;
+  label: string;
+  description: string;
+  category: 'discord' | 'audio' | 'ai_payments' | 'smtp_webhooks' | 'system' | 'custom';
+  sensitive: boolean;
+  isCustom: boolean;
+  configured: boolean;
+  encrypted: boolean;
+  algorithm: string;
+  maskedValue: string;
+  sha256: string;
+  verified: boolean;
+  updatedAt: number | null;
+  source: 'vault' | 'env' | 'unset';
+}
+
+const VAULT_CATEGORIES: Array<{ id: 'all' | VaultSecretItem['category']; label: string }> = [
+  { id: 'all', label: 'Wszystkie' },
+  { id: 'discord', label: 'Discord & Bot' },
+  { id: 'audio', label: 'Muzyka & Audio' },
+  { id: 'ai_payments', label: 'AI & Płatności' },
+  { id: 'smtp_webhooks', label: 'SMTP & Webhooki' },
+  { id: 'system', label: 'System' },
+  { id: 'custom', label: 'Własne klucze' },
 ];
 
 const ConfigPanel = () => {
-  const [configValues, setConfigValues] = React.useState<Record<string, string>>({});
+  const [items, setItems] = React.useState<VaultSecretItem[]>([]);
+  const [algorithm, setAlgorithm] = React.useState('AES-256-GCM + HKDF-SHA256 + HMAC-SHA256');
+  const [vaultPersistent, setVaultPersistent] = React.useState(true);
+  const [loading, setLoading] = React.useState(true);
+  const [activeCategory, setActiveCategory] = React.useState<'all' | VaultSecretItem['category']>('all');
+  const [searchQuery, setSearchQuery] = React.useState('');
+
   const [editingKey, setEditingKey] = React.useState<string | null>(null);
   const [editValue, setEditValue] = React.useState('');
   const [showSecret, setShowSecret] = React.useState<Record<string, boolean>>({});
   const [saving, setSaving] = React.useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = React.useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = React.useState<string | null>(null);
+
+  const [showCustomForm, setShowCustomForm] = React.useState(false);
+  const [customKey, setCustomKey] = React.useState('');
+  const [customLabel, setCustomLabel] = React.useState('');
+  const [customDescription, setCustomDescription] = React.useState('');
+  const [customValue, setCustomValue] = React.useState('');
+  const [customSensitive, setCustomSensitive] = React.useState(true);
+  const [savingCustom, setSavingCustom] = React.useState(false);
+
   const [restartingBot, setRestartingBot] = React.useState(false);
+  const [confirmRestart, setConfirmRestart] = React.useState(false);
   const [generatingSecret, setGeneratingSecret] = React.useState(false);
-  const [successKey, setSuccessKey] = React.useState<string | null>(null);
+  const [confirmRotateJwt, setConfirmRotateJwt] = React.useState(false);
+  const [verifyingVault, setVerifyingVault] = React.useState(false);
+  const [verifyReport, setVerifyReport] = React.useState<{ totalEncrypted: number; verifiedCount: number; failedKeys: Array<{ key: string; reason: string }>; checkedAt: number } | null>(null);
+
+  const [statusNotice, setStatusNotice] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [copiedHashKey, setCopiedHashKey] = React.useState<string | null>(null);
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setStatusNotice({ type, text });
+    window.setTimeout(() => setStatusNotice((prev) => (prev?.text === text ? null : prev)), 5000);
+  };
+
+  const fetchVault = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/admin/config');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.items)) {
+        setItems(data.items);
+        if (data.algorithm) setAlgorithm(data.algorithm);
+        if (typeof data.vaultPersistent === 'boolean') setVaultPersistent(data.vaultPersistent);
+      }
+    } catch {
+      showNotice('error', 'Nie udało się pobrać listy kluczy ze skarbca.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   React.useEffect(() => {
-    fetch('/api/admin/config')
-      .then(res => res.json())
-      .then(data => {
-        if (data.success) setConfigValues(data.config);
-      });
-  }, []);
+    fetchVault();
+  }, [fetchVault]);
 
   const handleSave = async (key: string) => {
     if (!editValue.trim()) return;
@@ -157,176 +211,554 @@ const ConfigPanel = () => {
       const res = await fetch('/api/admin/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key, value: editValue })
+        body: JSON.stringify({ key, value: editValue.trim() }),
       });
       const data = await res.json();
       if (data.success) {
-        setConfigValues(prev => ({ ...prev, [key]: key === 'APP_URL' || key === 'DISCORD_CLIENT_ID' || key === 'SPOTIFY_CLIENT_ID' || key === 'ADMIN_EMAIL' ? editValue : '••••••' + editValue.slice(-4) }));
+        await fetchVault();
         setEditingKey(null);
         setEditValue('');
-        setSuccessKey(key);
-        setTimeout(() => setSuccessKey(null), 3000);
+        showNotice('success', data.message || `Zaszyfrowano i zapisano ${key}.`);
       } else {
-        alert(data.error || 'Błąd zapisu');
+        showNotice('error', data.error || 'Błąd szyfrowania i zapisu klucza.');
       }
-    } catch { alert('Błąd serwera'); }
-    finally { setSaving(null); }
+    } catch {
+      showNotice('error', 'Błąd połączenia z serwerem podczas zapisu.');
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const handleCreateCustom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const normalizedKey = customKey.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+    if (!normalizedKey || !customValue.trim()) {
+      showNotice('error', 'Podaj nazwę klucza i jego wartość.');
+      return;
+    }
+    setSavingCustom(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          key: normalizedKey,
+          value: customValue.trim(),
+          label: customLabel.trim() || normalizedKey,
+          description: customDescription.trim() || 'Własny klucz wdrożeniowy zaszyfrowany SHA-256',
+          sensitive: customSensitive,
+        }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        await fetchVault();
+        setCustomKey('');
+        setCustomLabel('');
+        setCustomDescription('');
+        setCustomValue('');
+        setCustomSensitive(true);
+        setShowCustomForm(false);
+        showNotice('success', data.message || `Wdrożono własny zaszyfrowany klucz ${normalizedKey}.`);
+      } else {
+        showNotice('error', data.error || 'Nie udało się zapisać własnego klucza.');
+      }
+    } catch {
+      showNotice('error', 'Błąd połączenia z serwerem.');
+    } finally {
+      setSavingCustom(false);
+    }
+  };
+
+  const handleDelete = async (key: string) => {
+    setDeletingKey(key);
+    try {
+      const res = await fetch(`/api/admin/config/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      const data = await res.json();
+      if (data.success) {
+        await fetchVault();
+        setConfirmDeleteKey(null);
+        showNotice('success', data.message || `Usunięto klucz ${key}.`);
+      } else {
+        showNotice('error', data.error || 'Nie udało się usunąć klucza.');
+      }
+    } catch {
+      showNotice('error', 'Błąd połączenia podczas usuwania klucza.');
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const handleVerifyVault = async () => {
+    setVerifyingVault(true);
+    try {
+      const res = await fetch('/api/admin/config/verify-vault', { method: 'POST' });
+      const data = await res.json();
+      if (data.success && data.report) {
+        setVerifyReport(data.report);
+        if (data.report.failedKeys.length === 0) {
+          showNotice('success', `Weryfikacja SHA-256 / HMAC zakończona pomyślnie (${data.report.verifiedCount}/${data.report.totalEncrypted} zaszyfrowanych wpisów).`);
+        } else {
+          showNotice('error', `Wykryto ${data.report.failedKeys.length} wpisów wymagających uwagi.`);
+        }
+      } else {
+        showNotice('error', data.error || 'Błąd weryfikacji skarbca.');
+      }
+    } catch {
+      showNotice('error', 'Błąd serwera podczas weryfikacji.');
+    } finally {
+      setVerifyingVault(false);
+    }
   };
 
   const handleRestartBot = async () => {
-    if (!window.confirm('Czy na pewno chcesz zrestartować bota z nową konfiguracją? Bot będzie offline przez kilka sekund.')) return;
     setRestartingBot(true);
+    setConfirmRestart(false);
     try {
       const res = await fetch('/api/admin/config/restart-bot', { method: 'POST' });
       const data = await res.json();
-      if (data.success) alert(data.message);
-      else alert('Błąd restartu bota.');
-    } catch { alert('Błąd serwera'); }
-    finally { setRestartingBot(false); }
+      if (data.success) showNotice('success', data.message || 'Bot jest restartowany z nową konfiguracją.');
+      else showNotice('error', data.error || 'Błąd restartu bota.');
+    } catch {
+      showNotice('error', 'Błąd serwera podczas restartu.');
+    } finally {
+      setRestartingBot(false);
+    }
   };
 
   const handleGenerateSecret = async () => {
-    if (!window.confirm('Wygenerować nowy losowy klucz JWT? Wszyscy zalogowani użytkownicy zostaną wylogowani.')) return;
     setGeneratingSecret(true);
+    setConfirmRotateJwt(false);
     try {
       const res = await fetch('/api/admin/config/generate-secret', { method: 'POST' });
       const data = await res.json();
       if (data.success) {
-        setConfigValues(prev => ({ ...prev, JWT_SECRET: '••••••' + data.secret.slice(-4) }));
-        setSuccessKey('JWT_SECRET');
-        setTimeout(() => setSuccessKey(null), 3000);
+        await fetchVault();
+        showNotice('success', data.message || 'Wygenerowano i zaszyfrowano nowy sekret JWT.');
       } else {
-        alert('Błąd generowania klucza.');
+        showNotice('error', data.error || 'Błąd generowania klucza JWT.');
       }
-    } catch { alert('Błąd serwera'); }
-    finally { setGeneratingSecret(false); }
+    } catch {
+      showNotice('error', 'Błąd serwera podczas generowania klucza.');
+    } finally {
+      setGeneratingSecret(false);
+    }
   };
 
+  const copyHash = (key: string, hash: string) => {
+    navigator.clipboard?.writeText(hash).catch(() => {});
+    setCopiedHashKey(key);
+    window.setTimeout(() => setCopiedHashKey((prev) => (prev === key ? null : prev)), 2000);
+  };
+
+  const configuredCount = items.filter((i) => i.configured).length;
+  const encryptedCount = items.filter((i) => i.encrypted).length;
+
+  const filteredItems = items.filter((item) => {
+    if (activeCategory !== 'all' && item.category !== activeCategory) return false;
+    if (!searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase();
+    return (
+      item.key.toLowerCase().includes(q) ||
+      item.label.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q)
+    );
+  });
+
   return (
-    <div className="space-y-8">
-      <div className="bg-[#18181B]/50 border border-white/5 rounded-3xl p-8">
-        <div className="flex items-center justify-between mb-8">
+    <div className="space-y-6">
+      <div className="bg-[#18181B]/60 border border-white/5 rounded-3xl p-6 md:p-8 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
-            <div className="w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-center justify-center">
-              <Key className="w-6 h-6 text-amber-400" />
+            <div className="w-12 h-12 bg-amber-500/10 border border-amber-500/20 rounded-2xl flex items-center justify-center shrink-0">
+              <Lock className="w-6 h-6 text-amber-400" />
             </div>
             <div>
-              <h3 className="text-xl font-black text-white">Zarządzanie Kluczami & Sekretami</h3>
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-1">Konfiguracja interfejsu webowego i bota</p>
+              <h3 className="text-xl font-black text-white">Wdrożenie Kluczy API & Sekretów (SHA-256)</h3>
+              <p className="text-[11px] font-bold text-slate-400 mt-0.5">
+                Szyfrowanie w spoczynku: <span className="text-emerald-400 font-mono">{algorithm}</span>
+              </p>
             </div>
           </div>
-          <div className="flex gap-2">
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={handleGenerateSecret}
-              disabled={generatingSecret}
-              className="px-5 py-3 bg-amber-600 hover:bg-amber-500 disabled:bg-amber-600/50 text-white font-black uppercase tracking-widest rounded-xl text-[10px] transition-all shadow-lg shadow-amber-600/20 flex items-center gap-2"
-              title="Wygeneruj nowy losowy sekret JWT dla interfejsu webowego"
+              onClick={() => setShowCustomForm((prev) => !prev)}
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-black uppercase tracking-widest rounded-xl text-[10px] transition-all flex items-center gap-1.5"
             >
-              {generatingSecret ? <Loader2 className="w-3 h-3 animate-spin" /> : <Key className="w-3 h-3" />}
-              Nowy Sekret JWT
+              <Plus className="w-3.5 h-3.5" />
+              Dodaj własny klucz
             </button>
             <button
-              onClick={handleRestartBot}
-              disabled={restartingBot}
-              className="px-6 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-600/50 text-white font-black uppercase tracking-widest rounded-xl text-[10px] transition-all shadow-lg shadow-indigo-600/20 flex items-center gap-2"
+              onClick={handleVerifyVault}
+              disabled={verifyingVault}
+              className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-slate-200 font-black uppercase tracking-widest rounded-xl text-[10px] transition-all border border-white/10 flex items-center gap-1.5"
             >
-              {restartingBot ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
-              Restartuj Bota
+              {verifyingVault ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />}
+              Weryfikuj SHA-256
             </button>
-          </div>
-        </div>
-
-        <div className="bg-amber-500/5 border border-amber-500/10 rounded-2xl p-4 mb-8">
-          <div className="flex items-start gap-3">
-            <AlertCircle className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
-            <p className="text-xs text-amber-400/80 leading-relaxed">
-              Zmiana kluczy zostanie zastosowana natychmiast w pamięci. Aby bot użył nowego tokenu Discord, kliknij "Restartuj Bota". Kliknij "Nowy Sekret JWT" aby wygenerować nowy klucz bezpieczeństwa interfejsu webowego — spowoduje to wylogowanie wszystkich użytkowników. Klucze są przechowywane bezpiecznie w bazie danych i przywracane automatycznie po restarcie serwera.
-            </p>
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          {CONFIG_FIELDS.map(field => (
-            <div key={field.key} className="bg-black/40 border border-white/5 rounded-2xl p-5 group hover:border-white/10 transition-all">
-              <div className="flex items-center justify-between mb-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-bold text-white">{field.label}</span>
-                    {field.sensitive && <span className="px-1.5 py-0.5 bg-red-500/10 text-red-400 text-[8px] font-black uppercase rounded border border-red-500/20">SECRET</span>}
-                    {successKey === field.key && <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-400 text-[8px] font-black uppercase rounded border border-emerald-500/20">ZAPISANO</span>}
-                  </div>
-                  <p className="text-[10px] text-slate-500 mt-0.5">{field.description}</p>
-                </div>
-                {editingKey !== field.key && (
-                  <div className="flex items-center gap-2">
-                    {field.key === 'JWT_SECRET' && (
-                      <button
-                        onClick={handleGenerateSecret}
-                        disabled={generatingSecret}
-                        title="Wygeneruj losowy bezpieczny klucz JWT"
-                        className="px-4 py-2 bg-violet-600/20 hover:bg-violet-600/30 text-violet-400 font-black uppercase tracking-widest rounded-lg text-[9px] transition-all border border-violet-500/20 flex items-center gap-1.5"
-                      >
-                        {generatingSecret ? <Loader2 className="w-3 h-3 animate-spin" /> : <Shuffle className="w-3 h-3" />}
-                        Generuj
-                      </button>
-                    )}
-                    <button
-                      onClick={() => { setEditingKey(field.key); setEditValue(''); }}
-                      className="px-4 py-2 bg-white/5 hover:bg-white/10 text-white font-black uppercase tracking-widest rounded-lg text-[9px] transition-all border border-white/5"
-                    >
-                      Zmień
-                    </button>
-                  </div>
-                )}
+            {confirmRotateJwt ? (
+              <div className="flex items-center gap-1.5 bg-amber-500/10 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
+                <span className="text-[10px] font-bold text-amber-300">Rotować JWT?</span>
+                <button
+                  onClick={handleGenerateSecret}
+                  disabled={generatingSecret}
+                  className="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white font-black uppercase rounded-lg text-[9px]"
+                >
+                  Tak
+                </button>
+                <button
+                  onClick={() => setConfirmRotateJwt(false)}
+                  className="px-2 py-1 bg-white/10 text-slate-300 font-bold uppercase rounded-lg text-[9px]"
+                >
+                  Nie
+                </button>
               </div>
+            ) : (
+              <button
+                onClick={() => setConfirmRotateJwt(true)}
+                disabled={generatingSecret}
+                className="px-4 py-2.5 bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-black uppercase tracking-widest rounded-xl text-[10px] transition-all flex items-center gap-1.5"
+              >
+                {generatingSecret ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Shuffle className="w-3.5 h-3.5" />}
+                Nowy Sekret JWT
+              </button>
+            )}
+            {confirmRestart ? (
+              <div className="flex items-center gap-1.5 bg-indigo-500/10 border border-indigo-500/30 rounded-xl px-2.5 py-1.5">
+                <span className="text-[10px] font-bold text-indigo-300">Restartować bota?</span>
+                <button
+                  onClick={handleRestartBot}
+                  disabled={restartingBot}
+                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white font-black uppercase rounded-lg text-[9px]"
+                >
+                  Tak
+                </button>
+                <button
+                  onClick={() => setConfirmRestart(false)}
+                  className="px-2 py-1 bg-white/10 text-slate-300 font-bold uppercase rounded-lg text-[9px]"
+                >
+                  Nie
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={() => setConfirmRestart(true)}
+                disabled={restartingBot}
+                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-black uppercase tracking-widest rounded-xl text-[10px] transition-all flex items-center gap-1.5"
+              >
+                {restartingBot ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                Restartuj Bota
+              </button>
+            )}
+          </div>
+        </div>
 
-              <div className="flex items-center gap-3">
-                {editingKey === field.key ? (
-                  <div className="flex-1 flex gap-2">
+        {/* Summary metrics */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-black/40 border border-white/5 rounded-2xl p-4">
+            <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Wdrożone klucze</div>
+            <div className="text-2xl font-black text-white mt-1">
+              {configuredCount} <span className="text-xs font-bold text-slate-500">/ {items.length}</span>
+            </div>
+            <div className="text-[11px] text-emerald-400 mt-1">Aktywne w pamięci serwera</div>
+          </div>
+          <div className="bg-black/40 border border-white/5 rounded-2xl p-4">
+            <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Zaszyfrowane w skarbcu</div>
+            <div className="text-2xl font-black text-white mt-1">{encryptedCount}</div>
+            <div className="text-[11px] text-amber-400 mt-1">AES-256-GCM + pieczęć HMAC-SHA256</div>
+          </div>
+          <div className="bg-black/40 border border-white/5 rounded-2xl p-4">
+            <div className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Klucz główny skarbca</div>
+            <div className="text-sm font-black text-white mt-2">
+              {vaultPersistent ? 'Trwały (ENV / VAULT_MASTER_KEY)' : 'Tymczasowy (ustaw VAULT_MASTER_KEY)'}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1">
+              {verifyReport
+                ? `Ostatni audyt: ${verifyReport.verifiedCount}/${verifyReport.totalEncrypted} OK`
+                : 'Klucze jawne nigdy nie opuszczają serwera'}
+            </div>
+          </div>
+        </div>
+
+        {statusNotice && (
+          <div
+            className={cn(
+              'rounded-2xl p-4 border text-xs font-medium flex items-center gap-3',
+              statusNotice.type === 'success'
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                : 'bg-red-500/10 border-red-500/20 text-red-300',
+            )}
+          >
+            {statusNotice.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+            <span>{statusNotice.text}</span>
+          </div>
+        )}
+
+        {showCustomForm && (
+          <form onSubmit={handleCreateCustom} className="bg-black/50 border border-emerald-500/20 rounded-2xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-black text-white uppercase tracking-widest flex items-center gap-2">
+                <Key className="w-4 h-4 text-emerald-400" />
+                Wdróż własny zaszyfrowany klucz / sekret (SHA-256)
+              </h4>
+              <button type="button" onClick={() => setShowCustomForm(false)} className="text-xs text-slate-400 hover:text-white">
+                Zamknij
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 uppercase mb-1.5">Nazwa zmiennej (WIELKIE_LITERY)</label>
+                <input
+                  type="text"
+                  value={customKey}
+                  onChange={(e) => setCustomKey(e.target.value.toUpperCase())}
+                  placeholder="np. OPENAI_API_KEY lub CUSTOM_WEBHOOK"
+                  className="w-full bg-[#09090B] border border-white/10 text-white rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-black text-slate-400 uppercase mb-1.5">Nazwa wyświetlana</label>
+                <input
+                  type="text"
+                  value={customLabel}
+                  onChange={(e) => setCustomLabel(e.target.value)}
+                  placeholder="np. OpenAI API Key"
+                  className="w-full bg-[#09090B] border border-white/10 text-white rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[10px] font-black text-slate-400 uppercase mb-1.5">Opis zastosowania</label>
+                <input
+                  type="text"
+                  value={customDescription}
+                  onChange={(e) => setCustomDescription(e.target.value)}
+                  placeholder="Do czego służy ten klucz lub token..."
+                  className="w-full bg-[#09090B] border border-white/10 text-white rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-[10px] font-black text-slate-400 uppercase mb-1.5">Wartość klucza / sekretu</label>
+                <input
+                  type={customSensitive ? 'password' : 'text'}
+                  value={customValue}
+                  onChange={(e) => setCustomValue(e.target.value)}
+                  placeholder="Wklej klucz API, token lub sekret..."
+                  className="w-full bg-[#09090B] border border-white/10 text-white rounded-xl px-4 py-2.5 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                  required
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-4 pt-2">
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={customSensitive}
+                  onChange={(e) => setCustomSensitive(e.target.checked)}
+                  className="rounded border-white/20 bg-black"
+                />
+                Maskuj wartość w panelu (tajny sekret)
+              </label>
+              <button
+                type="submit"
+                disabled={savingCustom}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black uppercase tracking-widest rounded-xl text-[10px] flex items-center gap-2"
+              >
+                {savingCustom ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                Zaszyfruj (SHA-256) i wdróż
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* Filter bar + search */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-1.5">
+            {VAULT_CATEGORIES.map((cat) => (
+              <button
+                key={cat.id}
+                onClick={() => setActiveCategory(cat.id)}
+                className={cn(
+                  'px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border',
+                  activeCategory === cat.id
+                    ? 'bg-indigo-600 text-white border-indigo-500'
+                    : 'bg-black/40 text-slate-400 border-white/5 hover:text-white',
+                )}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Szukaj klucza (np. DISCORD, SPOTIFY, SMTP)..."
+            className="w-full md:w-72 bg-[#09090B] border border-white/10 text-white rounded-xl px-4 py-2 text-xs font-mono focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+
+        {/* Secret list */}
+        {loading ? (
+          <div className="py-12 text-center text-slate-500 text-sm flex items-center justify-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            Wczytywanie zaszyfrowanego skarbca...
+          </div>
+        ) : filteredItems.length === 0 ? (
+          <div className="py-12 text-center text-slate-500 text-sm border border-dashed border-white/10 rounded-2xl">
+            Brak kluczy pasujących do wybranego filtra.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filteredItems.map((item) => (
+              <div key={item.key} className="bg-black/40 border border-white/5 rounded-2xl p-5 hover:border-white/10 transition-all">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-white">{item.label}</span>
+                      <code className="text-[10px] font-mono text-slate-400 bg-white/5 px-2 py-0.5 rounded">{item.key}</code>
+                      {item.sensitive && (
+                        <span className="px-1.5 py-0.5 bg-red-500/10 text-red-400 text-[9px] font-black uppercase rounded border border-red-500/20">
+                          SECRET
+                        </span>
+                      )}
+                      {item.encrypted ? (
+                        <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-400 text-[9px] font-black uppercase rounded border border-emerald-500/20 flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5" />
+                          AES-256 / SHA-256
+                        </span>
+                      ) : item.configured ? (
+                        <span className="px-1.5 py-0.5 bg-indigo-500/10 text-indigo-300 text-[9px] font-black uppercase rounded border border-indigo-500/20">
+                          ENV RUNTIME
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.5 bg-white/5 text-slate-500 text-[9px] font-black uppercase rounded border border-white/5">
+                          NIEUSTAWIONY
+                        </span>
+                      )}
+                      {item.isCustom && (
+                        <span className="px-1.5 py-0.5 bg-amber-500/10 text-amber-300 text-[9px] font-black uppercase rounded border border-amber-500/20">
+                          WŁASNY
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">{item.description}</p>
+                  </div>
+
+                  {editingKey !== item.key && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      {item.key === 'JWT_SECRET' && (
+                        <button
+                          onClick={() => setConfirmRotateJwt(true)}
+                          disabled={generatingSecret}
+                          className="px-3 py-1.5 bg-violet-600/20 hover:bg-violet-600/30 text-violet-300 font-black uppercase tracking-widest rounded-lg text-[9px] transition-all border border-violet-500/20 flex items-center gap-1"
+                        >
+                          <Shuffle className="w-3 h-3" />
+                          Generuj
+                        </button>
+                      )}
+                      <button
+                        onClick={() => {
+                          setEditingKey(item.key);
+                          setEditValue('');
+                          setConfirmDeleteKey(null);
+                        }}
+                        className="px-3.5 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 font-black uppercase tracking-widest rounded-lg text-[9px] transition-all border border-indigo-500/20"
+                      >
+                        {item.configured ? 'Zmień' : 'Wdróż'}
+                      </button>
+                      {item.configured && item.source === 'vault' && (
+                        confirmDeleteKey === item.key ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleDelete(item.key)}
+                              disabled={deletingKey === item.key}
+                              className="px-2.5 py-1.5 bg-red-600 hover:bg-red-500 text-white font-black uppercase rounded-lg text-[9px]"
+                            >
+                              {deletingKey === item.key ? '...' : 'Potwierdź'}
+                            </button>
+                            <button
+                              onClick={() => setConfirmDeleteKey(null)}
+                              className="px-2 py-1.5 bg-white/10 text-slate-300 font-bold uppercase rounded-lg text-[9px]"
+                            >
+                              Anuluj
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            onClick={() => setConfirmDeleteKey(item.key)}
+                            className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                            title="Usuń klucz ze skarbca"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {editingKey === item.key ? (
+                  <div className="flex flex-col sm:flex-row gap-2">
                     <div className="flex-1 relative">
                       <input
-                        type={field.sensitive && !showSecret[field.key] ? 'password' : 'text'}
+                        type={item.sensitive && !showSecret[item.key] ? 'password' : 'text'}
                         value={editValue}
-                        onChange={e => setEditValue(e.target.value)}
-                        placeholder={`Wpisz nowy ${field.label}...`}
-                        className="w-full bg-[#09090B] border border-indigo-500/30 text-white rounded-xl px-4 py-3 text-sm font-mono pr-10 focus:outline-none focus:border-indigo-500"
+                        onChange={(e) => setEditValue(e.target.value)}
+                        placeholder={`Wklej nową wartość dla ${item.key}...`}
+                        className="w-full bg-[#09090B] border border-indigo-500/40 text-white rounded-xl px-4 py-2.5 text-sm font-mono pr-10 focus:outline-none focus:border-indigo-500"
                         autoFocus
                       />
-                      {field.sensitive && (
+                      {item.sensitive && (
                         <button
-                          onClick={() => setShowSecret(prev => ({ ...prev, [field.key]: !prev[field.key] }))}
+                          type="button"
+                          onClick={() => setShowSecret((prev) => ({ ...prev, [item.key]: !prev[item.key] }))}
                           className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white transition-colors"
                         >
-                          {showSecret[field.key] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          {showSecret[item.key] ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                         </button>
                       )}
                     </div>
                     <button
-                      onClick={() => handleSave(field.key)}
-                      disabled={saving === field.key || !editValue.trim()}
-                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:bg-emerald-600/50 text-white font-black uppercase rounded-xl text-[10px] transition-all flex items-center gap-2"
+                      onClick={() => handleSave(item.key)}
+                      disabled={saving === item.key || !editValue.trim()}
+                      className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-black uppercase rounded-xl text-[10px] transition-all flex items-center justify-center gap-1.5"
                     >
-                      {saving === field.key ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
-                      Zapisz
+                      {saving === item.key ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                      Zaszyfruj i zapisz
                     </button>
                     <button
-                      onClick={() => { setEditingKey(null); setEditValue(''); }}
-                      className="px-4 py-2 bg-white/5 hover:bg-white/10 text-slate-400 font-black uppercase rounded-xl text-[10px] transition-all"
+                      onClick={() => {
+                        setEditingKey(null);
+                        setEditValue('');
+                      }}
+                      className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-slate-400 font-black uppercase rounded-xl text-[10px] transition-all"
                     >
                       Anuluj
                     </button>
                   </div>
                 ) : (
-                  <div className="flex-1 bg-[#09090B] border border-white/5 rounded-xl px-4 py-3">
-                    <code className="text-xs font-mono text-slate-400">
-                      {configValues[field.key] || <span className="text-slate-600 italic">Nie ustawiono</span>}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-[#09090B] border border-white/5 rounded-xl px-4 py-2.5">
+                    <code className="text-xs font-mono text-slate-300 break-all">
+                      {item.maskedValue || <span className="text-slate-600 italic">Nie ustawiono</span>}
                     </code>
+                    {item.sha256 && (
+                      <button
+                        type="button"
+                        onClick={() => copyHash(item.key, item.sha256)}
+                        className="shrink-0 flex items-center gap-1.5 text-[10px] font-mono text-emerald-400/90 hover:text-emerald-300 bg-emerald-500/5 border border-emerald-500/15 px-2.5 py-1 rounded-lg transition-colors"
+                        title={`Kliknij, aby skopiować pełny skrót SHA-256: ${item.sha256}`}
+                      >
+                        {copiedHashKey === item.key ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        SHA-256: {item.sha256.slice(0, 12)}…{item.sha256.slice(-6)}
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -410,21 +842,21 @@ export const AdminTab: React.FC<AdminTabProps> = ({
             </div>
           </div>
 
-          <div className="flex bg-[#18181B] rounded-2xl p-1.5 border border-white/5 mb-8 overflow-x-auto whitespace-nowrap">
+          <div className="flex flex-wrap gap-1.5 bg-[#18181B] rounded-2xl p-2 border border-white/5 mb-8">
             {[
-              { id: 'vouchers', label: 'Vouchery', icon: List },
-              { id: 'users', label: 'Użytkownicy', icon: Activity },
-              { id: 'players', label: 'Aktywni Gracze', icon: Music },
+              { id: 'config', label: 'Klucze API & Sekrety (SHA-256)', icon: Lock },
               { id: 'plugins', label: 'Pluginy Audio', icon: Cpu },
               { id: 'export', label: 'Pobierz Kod (.ZIP)', icon: Download },
               { id: 'logs', label: 'System Logs', icon: Terminal },
               { id: 'diag', label: 'Diagnostyka', icon: ShieldCheck },
-              { id: 'config', label: 'Konfiguracja', icon: Key },
+              { id: 'players', label: 'Aktywni Gracze', icon: Music },
+              { id: 'vouchers', label: 'Vouchery', icon: List },
+              { id: 'users', label: 'Użytkownicy', icon: Activity },
               { id: 'news', label: 'Ogłoszenia', icon: Bell },
               { id: 'bugs', label: 'Zgłoszenia Błędów', icon: Activity },
               { id: 'updates', label: 'Co nowego', icon: Sparkles },
             ].map(tab => (
-              <button key={tab.id} onClick={() => setAdminTab(tab.id as any)} className={cn("px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-widest transition-all flex items-center gap-2", adminTab === tab.id ? "bg-white/10 text-white shadow-lg" : "text-slate-500 hover:text-white")}>
+              <button key={tab.id} onClick={() => setAdminTab(tab.id as any)} className={cn("px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all flex items-center gap-2", adminTab === tab.id ? "bg-indigo-600 text-white shadow-lg shadow-indigo-600/20" : "text-slate-400 hover:text-white hover:bg-white/5")}>
                  <tab.icon className="w-3.5 h-3.5" />
                  {tab.label}
               </button>

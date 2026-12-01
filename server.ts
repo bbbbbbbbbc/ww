@@ -34,6 +34,15 @@ import FormData from 'form-data';
 import db from './src/db.ts';
 import { adminCommandsDefinitions, handleAdminCommands } from './src/adminCommands.ts';
 import { getReconnectDelay, hasConfiguredDiscordToken, isRecoverableAudioError } from './src/lib/botStability';
+import { ensureFFmpegConfigured } from './src/lib/ffmpegResolver';
+import {
+    deleteEncryptedSecret,
+    isValidSecretKeyName,
+    listSecretViews,
+    restoreAndMigrateSecrets,
+    saveEncryptedSecret,
+    verifyVaultIntegrity,
+} from './src/lib/secretVault';
 import { pluginManager } from './src/plugins/PluginManager.ts';
 
 const app = express();
@@ -55,7 +64,7 @@ if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) {
   console.error('[FATAL] DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET environment variables must be set!');
 }
 console.log(`[Config] Discord Client ID: ${DISCORD_CLIENT_ID.substring(0, 6)}... | Secret set: ${!!DISCORD_CLIENT_SECRET}`);
-let JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_jwt';
+let JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString('hex');
 const YOUTUBE_COOKIES = process.env.YOUTUBE_COOKIES || '';
 let DISCORD_TOKEN = process.env.DISCORD_TOKEN;
 
@@ -259,6 +268,7 @@ client = new Client({
         GatewayIntentBits.GuildMessages,
     ],
 });
+ensureFFmpegConfigured();
 player = new Player(client, {
     skipFFmpeg: false,
     connectionTimeout: 120000, // Increased timeout for high ping
@@ -1832,68 +1842,126 @@ app.post('/api/admin/system/maintenance', express.json(), isAdmin, (req, res) =>
     } catch(err) { res.status(500).json({ success: false }); }
 });
 
-// ====== Config Management (Secrets/Keys) ======
-app.get('/api/admin/config', isAdmin, (req, res) => {
+// ====== Encrypted Config & API Key Vault (AES-256-GCM + HKDF-SHA256 + HMAC-SHA256) ======
+function syncRuntimeClientsAfterConfigChange(key: string, value: string) {
+    if (key === 'JWT_SECRET' && value) JWT_SECRET = value;
+    if (key === 'DISCORD_TOKEN') DISCORD_TOKEN = value || undefined;
+    if (key === 'GEMINI_API_KEY') {
+        if (value && value !== 'MY_GEMINI_API_KEY' && !value.startsWith('YOUR_')) {
+            aiAssistant = new GoogleGenAI({ apiKey: value });
+        } else {
+            aiAssistant = null;
+        }
+    }
+    if (key === 'STRIPE_SECRET_KEY') {
+        stripeClient = value ? new Stripe(value) : null;
+    }
+}
+
+app.get('/api/admin/config', isAdmin, (_req, res) => {
     try {
+        const vault = listSecretViews(db);
+        const legacyMap: Record<string, string> = {};
+        for (const item of vault.items) {
+            legacyMap[item.key] = item.maskedValue;
+        }
         res.json({
             success: true,
-            config: {
-                DISCORD_TOKEN: process.env.DISCORD_TOKEN ? '••••••' + (process.env.DISCORD_TOKEN.slice(-4) || '') : '',
-                DISCORD_CLIENT_ID: process.env.DISCORD_CLIENT_ID || '',
-                DISCORD_CLIENT_SECRET: process.env.DISCORD_CLIENT_SECRET ? '••••••' + (process.env.DISCORD_CLIENT_SECRET.slice(-4) || '') : '',
-                SPOTIFY_CLIENT_ID: process.env.SPOTIFY_CLIENT_ID || '',
-                SPOTIFY_CLIENT_SECRET: process.env.SPOTIFY_CLIENT_SECRET ? '••••••' + (process.env.SPOTIFY_CLIENT_SECRET.slice(-4) || '') : '',
-                GEMINI_API_KEY: process.env.GEMINI_API_KEY ? '••••••' + (process.env.GEMINI_API_KEY.slice(-4) || '') : '',
-                STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY ? '••••••' + (process.env.STRIPE_SECRET_KEY.slice(-4) || '') : '',
-                JWT_SECRET: process.env.JWT_SECRET ? '••••••' + (process.env.JWT_SECRET.slice(-4) || '') : '',
-                YOUTUBE_COOKIES: process.env.YOUTUBE_COOKIES ? '(ustawione)' : '',
-                APP_URL: process.env.APP_URL || '',
-                ADMIN_EMAIL: process.env.ADMIN_EMAIL || '',
-            }
+            algorithm: vault.algorithm,
+            vaultPersistent: vault.vaultPersistent,
+            items: vault.items,
+            config: legacyMap,
         });
-    } catch(err) { res.status(500).json({ success: false }); }
+    } catch {
+        res.status(500).json({ success: false, error: 'Błąd odczytu skarbca kluczy.' });
+    }
 });
 
-app.post('/api/admin/config', express.json(), isAdmin, (req, res) => {
+app.post('/api/admin/config', isAdmin, express.json({ limit: '64kb' }), (req, res) => {
     try {
-        const { key, value } = req.body;
-        const ALLOWED_KEYS = [
-            'DISCORD_TOKEN', 'DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET',
-            'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'GEMINI_API_KEY',
-            'STRIPE_SECRET_KEY', 'JWT_SECRET', 'YOUTUBE_COOKIES', 'APP_URL',
-            'ADMIN_EMAIL'
-        ];
-        if (!key || !ALLOWED_KEYS.includes(key)) {
-            return res.status(400).json({ success: false, error: 'Nieprawidłowy klucz konfiguracji.' });
+        const rawKey = typeof req.body?.key === 'string' ? req.body.key.trim().toUpperCase() : '';
+        const value = req.body?.value;
+        const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 80) : undefined;
+        const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 200) : undefined;
+        const sensitive = typeof req.body?.sensitive === 'boolean' ? req.body.sensitive : undefined;
+
+        const keyCheck = isValidSecretKeyName(rawKey);
+        if (!keyCheck.valid) {
+            return res.status(400).json({ success: false, error: keyCheck.error || 'Nieprawidłowa nazwa klucza.' });
         }
-        if (typeof value !== 'string') {
-            return res.status(400).json({ success: false, error: 'Wartość musi być tekstem.' });
+        if (typeof value !== 'string' || !value.trim()) {
+            return res.status(400).json({ success: false, error: 'Wartość klucza nie może być pusta.' });
         }
 
-        // Apply to running process
-        process.env[key] = value;
+        const trimmedValue = value.trim();
+        process.env[rawKey] = trimmedValue;
+        syncRuntimeClientsAfterConfigChange(rawKey, trimmedValue);
 
-        // Keep mutable module-level variables in sync
-        if (key === 'JWT_SECRET') JWT_SECRET = value;
-        if (key === 'DISCORD_TOKEN') DISCORD_TOKEN = value;
+        const envelope = saveEncryptedSecret(db, rawKey, trimmedValue, {
+            label,
+            description,
+            sensitive,
+            isCustom: keyCheck.isCustom,
+        });
 
-        // Store in db for persistence across restarts
-        db.prepare("INSERT OR REPLACE INTO global_settings (key, value) VALUES (?, ?)").run(`config_${key}`, value);
+        logEvent('info', 'admin', `Wdrożono i zaszyfrowano klucz (${envelope.alg}): ${rawKey} [SHA-256: ${envelope.sha256.slice(0, 12)}...]`);
+        const vault = listSecretViews(db);
+        const updatedItem = vault.items.find((i) => i.key === rawKey);
 
-        logEvent('info', 'admin', `Zaktualizowano klucz konfiguracji: ${key}`);
-        res.json({ success: true, message: `Zaktualizowano ${key}` });
-    } catch(err) { res.status(500).json({ success: false }); }
+        res.json({
+            success: true,
+            message: `Zaszyfrowano (AES-256-GCM / SHA-256) i wdrożono klucz ${rawKey}.`,
+            item: updatedItem,
+            sha256: envelope.sha256,
+        });
+    } catch {
+        res.status(500).json({ success: false, error: 'Błąd szyfrowania i zapisu klucza.' });
+    }
 });
 
-app.post('/api/admin/config/generate-secret', isAdmin, (req, res) => {
+app.delete('/api/admin/config/:key', isAdmin, (req, res) => {
+    try {
+        const rawKey = String(req.params.key || '').trim().toUpperCase();
+        const keyCheck = isValidSecretKeyName(rawKey);
+        if (!keyCheck.valid) {
+            return res.status(400).json({ success: false, error: 'Nieprawidłowa nazwa klucza.' });
+        }
+
+        deleteEncryptedSecret(db, rawKey);
+        syncRuntimeClientsAfterConfigChange(rawKey, '');
+        logEvent('info', 'admin', `Usunięto zaszyfrowany klucz ze skarbca: ${rawKey}`);
+        res.json({ success: true, message: `Usunięto klucz ${rawKey} ze skarbca.` });
+    } catch {
+        res.status(500).json({ success: false, error: 'Błąd usuwania klucza.' });
+    }
+});
+
+app.post('/api/admin/config/verify-vault', isAdmin, (_req, res) => {
+    try {
+        const report = verifyVaultIntegrity(db);
+        logEvent('info', 'admin', `Weryfikacja integralności SHA-256 skarbca: ${report.verifiedCount}/${report.totalEncrypted} poprawnych.`);
+        res.json({ success: true, report });
+    } catch {
+        res.status(500).json({ success: false, error: 'Błąd weryfikacji integralności skarbca.' });
+    }
+});
+
+app.post('/api/admin/config/generate-secret', isAdmin, (_req, res) => {
     try {
         const newSecret = crypto.randomBytes(48).toString('hex');
         process.env.JWT_SECRET = newSecret;
         JWT_SECRET = newSecret;
-        db.prepare("INSERT OR REPLACE INTO global_settings (key, value) VALUES (?, ?)").run('config_JWT_SECRET', newSecret);
-        logEvent('info', 'admin', 'Wygenerowano nowy sekret JWT. Wszyscy użytkownicy będą musieli się zalogować ponownie.');
-        res.json({ success: true, secret: newSecret, message: 'Nowy sekret JWT wygenerowany. Wszyscy użytkownicy będą musieli się zalogować ponownie.' });
-    } catch(err) { res.status(500).json({ success: false }); }
+        const envelope = saveEncryptedSecret(db, 'JWT_SECRET', newSecret);
+        logEvent('info', 'admin', `Wygenerowano i zaszyfrowano nowy sekret JWT [SHA-256: ${envelope.sha256.slice(0, 12)}...].`);
+        res.json({
+            success: true,
+            masked: `••••••••${envelope.last4}`,
+            sha256: envelope.sha256,
+            message: 'Wygenerowano i zaszyfrowano nowy sekret JWT (AES-256-GCM / SHA-256). Wszyscy użytkownicy będą musieli zalogować się ponownie.',
+        });
+    } catch {
+        res.status(500).json({ success: false, error: 'Błąd generowania klucza JWT.' });
+    }
 });
 
 app.post('/api/admin/config/restart-bot', express.json(), isAdmin, async (req, res) => {
@@ -2494,19 +2562,21 @@ app.post("/api/players/:guildId/play", async (req, res) => {
 });
 
 function restorePersistedConfig() {
-    const PERSISTED_KEYS = [
-        'DISCORD_TOKEN', 'DISCORD_CLIENT_ID', 'DISCORD_CLIENT_SECRET',
-        'SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET', 'GEMINI_API_KEY',
-        'STRIPE_SECRET_KEY', 'JWT_SECRET', 'YOUTUBE_COOKIES', 'APP_URL'
-    ];
-    for (const key of PERSISTED_KEYS) {
-        const row = db.prepare("SELECT value FROM global_settings WHERE key = ?").get(`config_${key}`) as any;
-        if (row?.value) {
-            process.env[key] = row.value;
-            if (key === 'JWT_SECRET') JWT_SECRET = row.value;
-            if (key === 'DISCORD_TOKEN') DISCORD_TOKEN = row.value;
-            console.log(`[Config] Przywrócono klucz z bazy: ${key}`);
+    try {
+        const summary = restoreAndMigrateSecrets(db);
+        if (process.env.JWT_SECRET) JWT_SECRET = process.env.JWT_SECRET;
+        if (process.env.DISCORD_TOKEN) DISCORD_TOKEN = process.env.DISCORD_TOKEN;
+        if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY' && !process.env.GEMINI_API_KEY.startsWith('YOUR_')) {
+            aiAssistant = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
         }
+        if (process.env.STRIPE_SECRET_KEY) {
+            stripeClient = new Stripe(process.env.STRIPE_SECRET_KEY);
+        }
+        if (summary.restored > 0 || summary.migratedPlaintext > 0) {
+            console.log(`[Vault] Odszyfrowano ${summary.restored} kluczy (zmigrowano z plaintext do AES-256-GCM/SHA-256: ${summary.migratedPlaintext}, błędy: ${summary.failed}).`);
+        }
+    } catch (e) {
+        console.error('[Vault] Błąd odtwarzania zaszyfrowanej konfiguracji:', e);
     }
 }
 
@@ -2514,22 +2584,6 @@ async function start() {
   restorePersistedConfig();
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
-
-  // Load saved configs from DB into process.env for persistence across restarts
-  try {
-    const savedConfigs = db.prepare("SELECT key, value FROM global_settings WHERE key LIKE 'config_%'").all() as { key: string; value: string }[];
-    for (const row of savedConfigs) {
-      const envKey = row.key.replace('config_', '');
-      if (row.value != null) {
-        process.env[envKey] = row.value;
-        console.log(`[Config] Załadowano z bazy danych: ${envKey}`);
-      }
-    }
-    // Re-sync in-memory variables after DB load
-    JWT_SECRET = process.env.JWT_SECRET || 'dev_secret_jwt';
-  } catch (e) {
-    console.error('[Config] Błąd ładowania konfiguracji z bazy danych:', e);
-  }
 
   if (process.env.NODE_ENV !== "production") {
     // Serve a clean zero-WebSocket @vite/client shim so CSS injection and import.meta.hot
