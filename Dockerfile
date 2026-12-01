@@ -2,8 +2,8 @@ FROM node:22-slim AS build
 
 WORKDIR /app
 
-COPY package.json package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts; else npm install --ignore-scripts --no-audit --no-fund; fi
+COPY package.json package-lock.json* .npmrc* ./
+RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts --legacy-peer-deps; else npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund; fi
 
 COPY . .
 RUN npm run build && test -f dist/index.html && test -f dist/server.cjs
@@ -17,8 +17,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && ffmpeg -version | head -n 1
 
-COPY package.json package-lock.json* ./
-RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts --omit=dev; else npm install --ignore-scripts --omit=dev --no-audit --no-fund; fi
+COPY package.json package-lock.json* .npmrc* ./
+RUN if [ -f package-lock.json ]; then npm ci --ignore-scripts --omit=dev --legacy-peer-deps; else npm install --ignore-scripts --omit=dev --legacy-peer-deps --no-audit --no-fund; fi
 
 COPY --from=build /app/dist ./dist
 
